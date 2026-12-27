@@ -24,16 +24,74 @@ private enum Palette {
     static let down = Color(red: 46 / 255, green: 168 / 255, blue: 110 / 255)
     static let accent = Color(red: 78 / 255, green: 142 / 255, blue: 247 / 255)
     static let gold = Color(red: 217 / 255, green: 165 / 255, blue: 63 / 255)
+    static let ok = Color(red: 63 / 255, green: 185 / 255, blue: 80 / 255)
+}
+
+private enum DashboardTab: String, CaseIterable, Identifiable {
+    case overview, account, trades, strategies, evolution, jobs, live, backtest
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .overview: return "总览"
+        case .account: return "纸盘账户"
+        case .trades: return "交易"
+        case .strategies: return "策略"
+        case .evolution: return "演化"
+        case .jobs: return "任务"
+        case .live: return "实时"
+        case .backtest: return "回测"
+        }
+    }
 }
 
 private struct DashboardData: Decodable {
     let nav_series: [NavPoint]
     let transactions: [Transaction]
+    let strategy_config: StrategyConfig
+    let tune_history: [TuneEvent]
     let meta: Metadata
     let kpis: KPIData
     let strategies: [Strategy]
     let timeline: [TimelineEntry]
     let jobs: [Job]
+}
+
+private struct StrategyConfig: Decodable {
+    let max_positions: Int
+    let max_position_pct: Double
+    let min_signal_score: Double
+    let stop_loss_pct: Double
+    let take_profit_pct: Double
+    let trailing_stop_active_pct: Double
+    let trailing_stop_pct: Double
+    let max_daily_drawdown_pct: Double
+    let davis_weight: Double
+    let tech_weight: Double
+    let industry_weight: Double
+    let min_tech_score: Double
+    let no_st_stocks: Bool
+    let dynamic_stop_enabled: Bool
+    let tiered_position_enabled: Bool
+    let industry_momentum_enabled: Bool
+}
+
+private struct TuneEvent: Decodable, Identifiable {
+    let date: String
+    let return_5d: Double
+    let max_drawdown: Double
+    let losses: Int
+    let holdings_low_tech: Int
+    let holdings_high_tech: Int
+    let changes: [TuneChange]
+    var id: String { "\(date)-\(return_5d)-\(changes.count)-\(changes.first?.reason ?? "")" }
+}
+
+private struct TuneChange: Decodable, Identifiable {
+    let param: String
+    let old: Double
+    let new: Double
+    let reason: String
+    var id: String { "\(param)-\(old)-\(new)-\(reason)" }
 }
 
 private struct NavPoint: Decodable, Identifiable {
@@ -645,15 +703,31 @@ private final class DashboardModel: ObservableObject {
     }
 
     private func fetchGMBars() async throws -> [GMBar] {
-        var components = URLComponents(string: "https://ifzq.gtimg.cn/appstock/app/fqkline/get")!
-        components.queryItems = [URLQueryItem(name: "param", value: "sz002340,day,,,320,qfq")]
-        guard let url = components.url else { throw DashboardError.invalidURL }
-        var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw DashboardError.badResponse("K 线服务返回错误状态")
+        let hosts = [
+            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+            "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get",
+            "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
+        ]
+        var data: Data?
+        var lastError: Error = DashboardError.badResponse("K 线服务返回错误状态")
+        for host in hosts {
+            var components = URLComponents(string: host)!
+            components.queryItems = [URLQueryItem(name: "param", value: "sz002340,day,,,320,qfq")]
+            guard let url = components.url else { throw DashboardError.invalidURL }
+            var request = URLRequest(url: url, timeoutInterval: 8)
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            do {
+                let (responseData, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw DashboardError.badResponse("K 线服务返回错误状态")
+                }
+                data = responseData
+                break
+            } catch {
+                lastError = error
+            }
         }
+        guard let data else { throw lastError }
         let json = try JSONSerialization.jsonObject(with: data)
         guard let root = json as? [String: Any],
               let allData = root["data"] as? [String: Any],
@@ -809,31 +883,35 @@ private enum DashboardError: LocalizedError {
 private struct DashboardView: View {
     @StateObject private var model = DashboardModel()
     @State private var countdown = 10
+    @State private var selectedTab = DashboardTab.overview
 
     private let columns = [GridItem(.adaptive(minimum: 190), spacing: 12)]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                if let error = model.loadError {
-                    NoticeView(text: error, color: Palette.up)
-                } else if let data = model.data {
-                    summary(data)
-                    portfolioSection
-                    liveSection
-                    gmSection
-                    accountCharts(data)
-                    backtestSection(data)
-                    strategiesSection(data)
-                    timelineSection(data)
-                    transactionsSection(data)
-                    jobsSection(data)
-                    footer(data)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 28)
+                .padding(.top, 20)
+            Picker("工作区", selection: $selectedTab) {
+                ForEach(DashboardTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
                 }
             }
+            .pickerStyle(.segmented)
             .padding(.horizontal, 28)
-            .padding(.vertical, 24)
+            .padding(.vertical, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if let error = model.loadError {
+                        NoticeView(text: error, color: Palette.up)
+                    } else if let data = model.data {
+                        tabContent(data)
+                        footer(data)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 24)
+            }
         }
         .background(Palette.background)
         .task {
@@ -862,7 +940,7 @@ private struct DashboardView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Hermes 策略数据中心")
+            Text("Hermes 策略工作台")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(Palette.text)
             if let meta = model.data?.meta {
@@ -870,8 +948,39 @@ private struct DashboardView: View {
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
             }
+            Text("本地实时模式：行情、纸盘账户与格林美信号会在可用时刷新；读不到账户文件时只展示归档快照。")
+                .font(.caption)
+                .foregroundStyle(Palette.muted)
         }
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private func tabContent(_ data: DashboardData) -> some View {
+        switch selectedTab {
+        case .overview:
+            summary(data)
+            configSection(data)
+            timelineSection(data, compact: true)
+        case .account:
+            accountCharts(data)
+            portfolioSection
+            snapshotHoldings(data)
+        case .trades:
+            transactionsSection(data)
+        case .strategies:
+            strategiesSection(data)
+        case .evolution:
+            timelineSection(data, compact: false)
+            tuneSection(data)
+        case .jobs:
+            jobsSection(data)
+        case .live:
+            liveSection
+            gmSection
+        case .backtest:
+            backtestSection(data)
+        }
     }
 
     private func summary(_ data: DashboardData) -> some View {
@@ -880,7 +989,7 @@ private struct DashboardView: View {
             MetricCard(title: "定时任务累计执行", value: "\(data.kpis.total_runs) 次", detail: "\(data.jobs.count) 个 cron 作业")
             MetricCard(title: "纸盘累计收益", value: percent(data.kpis.nav.return_pct / 100), detail: "\(money(data.kpis.nav.current)) / 初始 \(money(data.kpis.nav.initial))", color: returnColor(data.kpis.nav.return_pct))
             MetricCard(title: "最大回撤", value: percent(data.kpis.nav.max_dd / 100), detail: "纸盘账户历史值", color: Palette.down)
-            MetricCard(title: "纸盘胜率", value: percent(data.kpis.trades.win_rate / 100), detail: "\(data.kpis.trades.sells) 笔平仓 · 已实现 \(money(data.kpis.trades.realized))", color: Palette.down)
+            MetricCard(title: "纸盘胜率", value: percent(data.kpis.trades.win_rate / 100), detail: "\(data.kpis.trades.sells) 笔平仓 · 已实现 \(money(data.kpis.trades.realized))", color: Palette.gold)
             MetricCard(title: "最佳单笔", value: percent(data.kpis.trades.best.pct / 100), detail: "\(data.kpis.trades.best.name) · \(money(data.kpis.trades.best.pnl))", color: Palette.up)
             MetricCard(title: "隔夜预测准确率", value: percent(data.kpis.overnight_acc.rate / 100), detail: "\(number(data.kpis.overnight_acc.hits))/\(number(data.kpis.overnight_acc.total)) 次验证", color: Palette.gold)
             MetricCard(title: "Demon Scout 胜率", value: percent(data.kpis.demon.rate / 100), detail: "\(data.kpis.demon.picks) 次选股 · \(money(data.kpis.demon.pnl))", color: Palette.up)
@@ -1128,9 +1237,58 @@ private struct DashboardView: View {
         }
     }
 
-    private func timelineSection(_ data: DashboardData) -> some View {
-        SectionPanel(title: "🧬 策略演化时间线") {
-            ForEach(data.timeline) { entry in
+    private func configSection(_ data: DashboardData) -> some View {
+        SectionPanel(title: "当前纸盘参数") {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                MetricCard(title: "最大持仓数", value: "\(data.strategy_config.max_positions)")
+                MetricCard(title: "单票仓位上限", value: percent(data.strategy_config.max_position_pct))
+                MetricCard(title: "最低信号分", value: number(data.strategy_config.min_signal_score))
+                MetricCard(title: "硬止损", value: percent(data.strategy_config.stop_loss_pct), color: Palette.down)
+                MetricCard(title: "止盈", value: percent(data.strategy_config.take_profit_pct), color: Palette.up)
+                MetricCard(title: "戴维斯 / 技术 / 行业", value: "\(percent(data.strategy_config.davis_weight)) / \(percent(data.strategy_config.tech_weight)) / \(percent(data.strategy_config.industry_weight))")
+            }
+        }
+    }
+
+    private func snapshotHoldings(_ data: DashboardData) -> some View {
+        let lastSell = data.transactions.last { $0.action == "SELL" }
+        return SectionPanel(title: "快照期末持仓") {
+            Text(lastSell.map { "按成交记录回放后，快照期末没有剩余持仓。最后一笔平仓是 \($0.date) \($0.name)。这里不补造现金余额。" } ?? "归档成交不足以判断期末持仓。")
+                .foregroundStyle(Palette.muted)
+                .font(.subheadline)
+        }
+    }
+
+    private func tuneSection(_ data: DashboardData) -> some View {
+        SectionPanel(title: "调优明细") {
+            Text("共 \(data.tune_history.count) 次调优，完整保留参数变更原因。")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            ForEach(Array(data.tune_history.reversed())) { event in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(event.date) · 5 日收益 \(percent(event.return_5d / 100)) · 回撤 \(percent(event.max_drawdown / 100))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Palette.accent)
+                    if event.changes.isEmpty {
+                        Text("当日复盘未改参数，仅记录收益、回撤与持仓结构。")
+                            .font(.caption)
+                            .foregroundStyle(Palette.muted)
+                    } else {
+                        ForEach(event.changes) { change in
+                            Text("\(change.param)：\(change.old.formatted(.number.precision(.fractionLength(0...4)))) → \(change.new.formatted(.number.precision(.fractionLength(0...4))))。\(change.reason)")
+                                .font(.caption)
+                                .foregroundStyle(Palette.muted)
+                        }
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func timelineSection(_ data: DashboardData, compact: Bool) -> some View {
+        SectionPanel(title: compact ? "最近演化节点" : "🧬 策略演化时间线") {
+            ForEach(compact ? Array(data.timeline.suffix(3)) : data.timeline) { entry in
                 HStack(alignment: .top, spacing: 14) {
                     RoundedRectangle(cornerRadius: 2).fill(Palette.accent).frame(width: 3)
                     VStack(alignment: .leading, spacing: 5) {
@@ -1160,9 +1318,12 @@ private struct DashboardView: View {
 
     private func jobsSection(_ data: DashboardData) -> some View {
         SectionPanel(title: "⚙️ 定时任务矩阵") {
+            Text("矩阵合计 \(data.jobs.reduce(0) { $0 + $1.runs }) 次；KPI 记录 \(data.kpis.total_runs) 次。状态取自 ok 字段。")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
             TableHeader(columns: ["任务", "调度", "累计运行", "状态"])
             ForEach(data.jobs) { job in
-                TableRow(columns: [job.name, job.sched, "\(job.runs)", job.ok ? "● 正常" : "异常"], color: job.ok ? Palette.up : Palette.down)
+                TableRow(columns: [job.name, job.sched, "\(job.runs)", job.ok ? "正常" : "异常"], color: job.ok ? Palette.ok : Palette.up)
             }
         }
     }

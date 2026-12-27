@@ -13,10 +13,24 @@ import urllib.request
 
 def fetch_kline(code="sz002340", count=320):
     """腾讯日 K 接口（前复权），返回 [{date, open, close, high, low}]"""
-    url = f"https://ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{count},qfq"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        d = json.loads(resp.read().decode("utf-8"))
+    hosts = (
+        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+        "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get",
+        "https://ifzq.gtimg.cn/appstock/app/fqkline/get",
+    )
+    last_error = None
+    d = None
+    for host in hosts:
+        url = f"{host}?param={code},day,,,{count},qfq"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            break
+        except Exception as error:  # 主域名被拦截时改走备用行情地址
+            last_error = error
+    if d is None:
+        raise last_error or RuntimeError("格林美日 K 请求失败")
     data = d["data"][code]
     key = "qfqday" if "qfqday" in data else "day"
     bars = []

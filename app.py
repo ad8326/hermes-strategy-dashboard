@@ -12,6 +12,16 @@ ROOT = Path(__file__).resolve().parent
 PORT = 8765
 QUOTE_CODE_PATTERN = re.compile(r"^(?:sh|sz)\d{6}$")
 QUOTE_PATTERN = re.compile(r'v_(sh|sz)(\d{6})="([^"]*)"')
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/data.js": ("data.js", "application/javascript; charset=utf-8"),
+    "/backtest.js": ("backtest.js", "application/javascript; charset=utf-8"),
+    "/dashboard-data.json": ("dashboard-data.json", "application/json; charset=utf-8"),
+    "/vendor/chart.umd.min.js": ("vendor/chart.umd.min.js", "application/javascript; charset=utf-8"),
+}
 
 
 def json_response(handler, payload):
@@ -80,6 +90,7 @@ def read_portfolio():
         if not isinstance(portfolio, dict):
             return {"available": False}
         return {
+            "available": True,
             "cash": portfolio.get("cash"),
             "total_value": portfolio.get("total_value"),
             "holdings": portfolio.get("holdings", []),
@@ -95,10 +106,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed_url = urllib.parse.urlsplit(self.path)
-        if parsed_url.path == "/":
-            self.serve_static("index.html", "text/html; charset=utf-8")
-        elif parsed_url.path in ("/data.js", "/backtest.js"):
-            self.serve_static(parsed_url.path.lstrip("/"), "application/javascript; charset=utf-8")
+        static_file = STATIC_FILES.get(parsed_url.path)
+        if static_file:
+            self.serve_static(*static_file)
+        elif parsed_url.path == "/api/health":
+            json_response(self, {"ok": True, "mode": "live"})
         elif parsed_url.path == "/api/quotes":
             codes = urllib.parse.parse_qs(parsed_url.query).get("codes", [""])[0].split(",")
             try:
